@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Pool Owner · Hockey Pooler</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--soft:#f1f3f6;--line:#e3e6eb;--ink:#1c2230;--ink2:#4b5466;--muted:#8a93a3;--acc:#2f6fed;--ok:#2b8a3e;--bad:#d7191f;--warn:#c25e00}
+body.dark{--bg:#11151b;--card:#1d232c;--soft:#252c37;--line:#2e3642;--ink:#e8ecf2;--ink2:#b5bdc9;--muted:#7f8a99;--acc:#6f9bff;--ok:#51cf66;--bad:#ff6b6b;--warn:#ffa94d;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--card);border-bottom:1px solid var(--line)}
+.top a.btn,.top button{font:inherit;font-size:13.5px;font-weight:700;padding:7px 13px;border-radius:8px;text-decoration:none;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.top a.back{background:#ffd43b;color:#1c2230;border-color:#ffd43b}.top .sp{flex:1}
+main{max-width:1040px;margin:22px auto 60px;padding:0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px 24px;margin-bottom:16px}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:0 0 6px}
+p{color:var(--ink2);margin:6px 0}
+.b{font:inherit;font-weight:700;padding:9px 16px;border-radius:8px;border:0;cursor:pointer;background:var(--acc);color:#fff}
+.b.ghost{background:var(--soft);color:var(--ink);border:1px solid var(--line)}.b:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+input[type=password]{font:inherit;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--soft);color:var(--ink);width:min(340px,100%)}
+.err{color:var(--bad);font-weight:600;margin-top:8px}
+.stats{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 4px}
+.stat{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:130px}
+.stat b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.stat span{font-size:13px;color:var(--ink2)}
+.stat.other b{color:var(--warn)}
+.here{font-size:14px;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-top:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;border-top:0}
+td.code{font-weight:800;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+td.num{font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:12px;font-weight:800;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.tag.mine{background:#d3f9d8;color:#1b5e20}.tag.other{background:#ffe8cc;color:#8a3b00}.tag.unknown{background:var(--soft);color:var(--muted);border:1px solid var(--line)}
+body.dark .tag.mine{background:#1d3b24;color:#8ce99a}body.dark .tag.other{background:#43290f;color:#ffc078}
+.why{display:block;font-size:12px;color:var(--muted);margin-top:2px}
+.filt{display:inline-flex;gap:6px;align-items:center;cursor:pointer;font-size:14px}
+.small{font-size:13px;color:var(--muted)}
+.tblwrap{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="top"><a class="btn back" href="/pools">← Pools</a><span class="sp"></span><button id="modebtn">☾ Dark</button></div>
+<main id="app"></main>
+<script>
+// Site owner's page: every pool ever started, labelled "mine" when it came from a device or home network marked below.
+// Protected by the OWNER_KEY secret stored in Cloudflare (never in this code). The key is kept only until this tab closes.
+const $=s=>document.querySelector(s),app=$("#app");
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const MODE="nhlwl:darkMode2";let dark=false;try{const v=sessionStorage.getItem(MODE);if(v!=null)dark=JSON.parse(v)}catch(e){}
+function applyMode(){document.body.classList.toggle("dark",dark);$("#modebtn").textContent=dark?"☀ Light":"☾ Dark"}
+$("#modebtn").onclick=()=>{dark=!dark;try{sessionStorage.setItem(MODE,JSON.stringify(dark))}catch(e){}applyMode()};applyMode();
+
+const KK="hp:ownerKey";let KEY="";try{KEY=sessionStorage.getItem(KK)||""}catch(e){}
+let onlyOthers=false,last=null;
+async function api(params){
+  const r=await fetch("/api",{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(Object.assign({key:KEY},params))});
+  return r.json().catch(()=>({ok:false,error:"The pool service did not answer properly. Please try again."}))}
+
+function login(msg){
+  app.innerHTML=`<div class="card"><h1>Pool owner</h1><p>Enter your owner key to see every pool on the site and who started it.</p>
+  <form class="row" id="f"><input type="password" id="k" placeholder="Owner key" autocomplete="current-password" required><button class="b">Unlock</button></form>
+  ${msg?`<div class="err">${esc(msg)}</div>`:""}</div>`;
+  $("#f").onsubmit=e=>{e.preventDefault();KEY=$("#k").value.trim();load()};$("#k").focus()}
+
+function when(iso){try{return new Date(iso).toLocaleString(undefined,{year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}catch(e){return iso}}
+const LABEL={mine:"Mine",other:"Someone else",unknown:"Unknown"};
+function why(p){
+  if(p.who==="mine")return[p.byDevice&&"a device you marked",p.byNet&&"your home network"].filter(Boolean).join(" + ");
+  if(p.who==="unknown")return"started before tracking began";return"not from your devices or network"}
+
+async function load(){
+  if(!KEY)return login("");
+  app.innerHTML=`<div class="card"><p>Loading…</p></div>`;
+  const j=await api({action:"ownerlist"});
+  if(!j.ok){KEY="";try{sessionStorage.removeItem(KK)}catch(e){}return login(j.error)}
+  try{sessionStorage.setItem(KK,KEY)}catch(e){}
+  last=j;render()}
+
+function render(){
+  const j=last,n={mine:0,other:0,unknown:0};j.pools.forEach(p=>n[p.who]++);
+  const rows=j.pools.filter(p=>!onlyOthers||p.who==="other");
+  const hereOK=j.here.device&&j.here.net;
+  app.innerHTML=`<div class="card"><h1>Pool owner</h1>
+  <div class="stats"><div class="stat"><b>${j.pools.length}</b><span>pools in total</span></div>
+  <div class="stat"><b>${n.mine}</b><span>started by you</span></div>
+  <div class="stat other"><b>${n.other}</b><span>started by someone else</span></div>
+  <div class="stat"><b>${n.unknown}</b><span>unknown (older pools)</span></div></div></div>
+
+  <div class="card"><h2>Your devices and network</h2>
+  <p>A pool counts as yours when it was started from a device you marked here, or from your home network (any device on your router's Wi-Fi). Mark each device you start pools from, such as your phone. If your internet provider changes your home address, mark again from home; earlier marks are kept.</p>
+  <p class="here">This device: <b>${j.here.device?"✓ marked":"not marked"}</b> · This network: <b>${j.here.net?"✓ marked":"not marked"}</b></p>
+  <div class="row"><button class="b" id="mark"${hereOK?" disabled":""}>This is me: mark this device and network</button>
+  <button class="b ghost" id="forget"${j.marked.devices+j.marked.nets?"":" disabled"}>Forget all marks</button>
+  <button class="b ghost" id="lock">Lock</button></div>
+  <p class="small">Marked so far: ${j.marked.devices} device${j.marked.devices===1?"":"s"}, ${j.marked.nets} network${j.marked.nets===1?"":"s"}.</p></div>
+
+  <div class="card"><div class="row" style="justify-content:space-between;margin-top:0"><h2 style="margin:0">All pools</h2>
+  <label class="filt"><input type="checkbox" id="oo"${onlyOthers?" checked":""}> Show only pools started by someone else</label></div>
+  ${rows.length?`<div class="tblwrap"><table><thead><tr><th>Started</th><th>Pool Code</th><th>Pool</th><th>Entries</th><th>Started by</th></tr></thead><tbody>
+  ${rows.map(p=>`<tr><td>${esc(when(p.created))}</td><td class="code">${esc(p.code)}</td>
+  <td>${p.type==="monthly"?"Monthly · "+esc(p.month||""):"Playoffs · "+esc(p.season)}</td><td class="num">${p.entries}</td>
+  <td><span class="tag ${p.who}">${LABEL[p.who]}</span><span class="why">${esc(why(p))}</span></td></tr>`).join("")}
+  </tbody></table></div>`:`<p>${onlyOthers?"No pools have been started by anyone else.":"No pools yet."}</p>`}</div>`;
+  $("#oo").onchange=e=>{onlyOthers=e.target.checked;render()};
+  $("#lock").onclick=()=>{KEY="";try{sessionStorage.removeItem(KK)}catch(e){}login("")};
+  $("#mark").onclick=async()=>{const r=await api({action:"ownermark"});if(!r.ok)return alertMsg(r.error);load()};
+  $("#forget").onclick=async()=>{if(!confirm("Forget every marked device and network? Your pools will show as \"Someone else\" until you mark them again."))return;
+    const r=await api({action:"ownerforget"});if(!r.ok)return alertMsg(r.error);load()};
+}
+function alertMsg(m){const d=document.createElement("div");d.className="err";d.textContent=m;app.prepend(d)}
+load();
+</script>
+</body>
+</html>
