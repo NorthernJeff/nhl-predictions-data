@@ -34,6 +34,23 @@ const randKey = (len, abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789') => [...crypto.ge
 async function sha(s) { const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join(''); }
 const normKey = k => String(k || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+// The network a request came from, as a one-way scrambled code (the IP address itself is never stored).
+// Every device behind one home router shares an IPv4 address; for IPv6 the home network is the first half (/64).
+// Salted with the OWNER_KEY secret, so the code can't be reversed; with no secret set, nothing is stored.
+function netPrefix(ip) {
+  ip = String(ip || '').trim().toLowerCase();
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.split('::');
+  const head = a ? a.split(':') : [], tail = b === undefined ? [] : (b ? b.split(':') : []);
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+async function netOf(ctx) {
+  const secret = String(ctx.env.OWNER_KEY || ''), ip = ctx.request.headers.get('CF-Connecting-IP');
+  if (secret.length < 16 || !ip) return null;
+  return sha('net:' + secret + ':' + netPrefix(ip));
+}
+
 export async function onRequest(ctx) {
   const { request } = ctx;
   let dev = deviceOf(request), fresh = false;
@@ -61,6 +78,9 @@ async function handle(ctx) {
     if (p.action === 'setnote') return json(await adminNote(ctx, p));
     if (p.action === 'embedcode') return json(await adminEmbed(ctx, p));
     if (p.action === 'embed') return json(await embedBoard(ctx, p));
+    if (p.action === 'ownerlist') return json(await ownerList(ctx, p));
+    if (p.action === 'ownermark') return json(await ownerMark(ctx, p));
+    if (p.action === 'ownerforget') return json(await ownerForget(ctx, p));
     if (p.action === 'snapstatus') return json(await snapStatus(env, (await siteJSON(ctx, 'season.json')).season));
     if (p.action === 'snapnow') return json(await takeSnapshot(env));
     return json({ ok: false, error: 'Unknown request.' });
@@ -74,11 +94,12 @@ async function ensureTables(db) {
   if (tablesReady) return;
   await db.batch([
     db.prepare('CREATE TABLE IF NOT EXISTS pools (code TEXT PRIMARY KEY, type TEXT NOT NULL, season TEXT NOT NULL, created TEXT NOT NULL)'),
+    db.prepare('CREATE TABLE IF NOT EXISTS owner_marks (kind TEXT NOT NULL, value TEXT NOT NULL, added TEXT NOT NULL, PRIMARY KEY (kind, value))'),
     db.prepare('CREATE TABLE IF NOT EXISTS entries (code TEXT NOT NULL, name TEXT NOT NULL, name_key TEXT NOT NULL, picks TEXT NOT NULL, entered TEXT NOT NULL, PRIMARY KEY (code, name_key))'),
   ]);
   // monthly pools keep their month, N and frozen player list in "meta" (added after launch)
   const cols = await db.prepare('PRAGMA table_info(pools)').all();
-  for (const col of ['meta', 'admin_hash', 'note', 'embed']) if (!cols.results.some(c => c.name === col)) { try { await db.prepare(`ALTER TABLE pools ADD COLUMN ${col} TEXT`).run(); } catch (e) {} }
+  for (const col of ['meta', 'admin_hash', 'note', 'embed', 'creator_device', 'creator_net']) if (!cols.results.some(c => c.name === col)) { try { await db.prepare(`ALTER TABLE pools ADD COLUMN ${col} TEXT`).run(); } catch (e) {} }
   const ecols = await db.prepare('PRAGMA table_info(entries)').all();
   for (const col of ['device', 'ekey']) if (!ecols.results.some(c => c.name === col)) { try { await db.prepare(`ALTER TABLE entries ADD COLUMN ${col} TEXT`).run(); } catch (e) {} }
   tablesReady = true;
@@ -184,11 +205,11 @@ async function createPool(ctx, p) {
     if (players.length < 25) return { ok: false, error: 'Player statistics are not available yet. Please try again later.' };
     meta = { month: nm.month, n: nm.n, deadline: nm.first, players, frozen: stats.updated || null };
   }
-  const adminKey = randKey(10);
+  const adminKey = randKey(10), net = await netOf(ctx);
   for (let i = 0; i < 30; i++) {
     const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-    const r = await ctx.env.DB.prepare('INSERT OR IGNORE INTO pools (code, type, season, created, meta, admin_hash) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(code, p.type, season, new Date().toISOString(), meta ? JSON.stringify(meta) : null, await sha(code + ':' + adminKey)).run();
+    const r = await ctx.env.DB.prepare('INSERT OR IGNORE INTO pools (code, type, season, created, meta, admin_hash, creator_device, creator_net) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(code, p.type, season, new Date().toISOString(), meta ? JSON.stringify(meta) : null, await sha(code + ':' + adminKey), ctx.device, net).run();
     if (r.meta && r.meta.changes === 1) return { ok: true, code, adminKey: adminKey.slice(0, 5) + '-' + adminKey.slice(5), type: p.type, season, month: meta && meta.month, monthName: meta && monthName(meta.month), n: meta && meta.n };
   }
   return { ok: false, error: 'Could not create a pool code. Please try again.' };
@@ -358,4 +379,51 @@ async function embedBoard(ctx, p) {
   const r = await getPool(ctx, { code: row.code });
   if (r && r.pool) delete r.pool.code;
   return r;
+}
+
+// ---------- site owner (needs the OWNER_KEY secret set in Cloudflare; see pool-owner.html) ----------
+// Lists every pool and labels each one "mine" when it was started from a device or home network the owner marked.
+async function ownerCheck(ctx, p) {
+  const secret = String(ctx.env.OWNER_KEY || '');
+  if (secret.length < 16) return 'The owner page is not switched on yet: add a secret named OWNER_KEY (at least 16 characters) to this Worker in Cloudflare.';
+  if (await sha('owner:' + String(p.key || '')) !== await sha('owner:' + secret)) {
+    await new Promise(r => setTimeout(r, 1000)); // slows down guessing
+    return 'That owner key is not correct.';
+  }
+  return '';
+}
+async function ownerMarks(ctx) {
+  const { results } = await ctx.env.DB.prepare('SELECT kind, value FROM owner_marks').all();
+  const m = { device: new Set(), net: new Set() };
+  for (const r of results) if (m[r.kind]) m[r.kind].add(r.value);
+  return m;
+}
+async function ownerList(ctx, p) {
+  const bad = await ownerCheck(ctx, p);
+  if (bad) return { ok: false, error: bad };
+  const marks = await ownerMarks(ctx), net = await netOf(ctx);
+  const { results } = await ctx.env.DB.prepare(
+    'SELECT p.code, p.type, p.season, p.created, p.meta, p.creator_device, p.creator_net, (SELECT COUNT(*) FROM entries e WHERE e.code = p.code) AS entries FROM pools p ORDER BY p.created DESC').all();
+  const pools = results.map(r => {
+    let month = null; try { const m = r.meta ? JSON.parse(r.meta) : null; month = m && m.month ? monthName(m.month) : null; } catch (e) {}
+    const byDevice = !!r.creator_device && marks.device.has(r.creator_device), byNet = !!r.creator_net && marks.net.has(r.creator_net);
+    const who = byDevice || byNet ? 'mine' : (!r.creator_device && !r.creator_net ? 'unknown' : 'other');
+    return { code: r.code, type: r.type, season: r.season, created: r.created, month, entries: r.entries, who, byDevice, byNet };
+  });
+  return { ok: true, pools, here: { device: marks.device.has(ctx.device), net: !!net && marks.net.has(net) }, marked: { devices: marks.device.size, nets: marks.net.size } };
+}
+async function ownerMark(ctx, p) {
+  const bad = await ownerCheck(ctx, p);
+  if (bad) return { ok: false, error: bad };
+  const net = await netOf(ctx), now = new Date().toISOString(), q = 'INSERT OR IGNORE INTO owner_marks (kind, value, added) VALUES (?, ?, ?)';
+  const ops = [ctx.env.DB.prepare(q).bind('device', ctx.device, now)];
+  if (net) ops.push(ctx.env.DB.prepare(q).bind('net', net, now));
+  await ctx.env.DB.batch(ops);
+  return { ok: true };
+}
+async function ownerForget(ctx, p) {
+  const bad = await ownerCheck(ctx, p);
+  if (bad) return { ok: false, error: bad };
+  await ctx.env.DB.prepare('DELETE FROM owner_marks').run();
+  return { ok: true };
 }
